@@ -1,0 +1,19 @@
+# Vercel Python fonksiyonları (api/*.py) için bağımlılıklar.
+# Next.js uygulaması package.json ile kurulur; bu dosya yalnız Python içindir.
+[project]
+name = "portfoy-api"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = [
+  "borsapy==0.11.0",
+  "beautifulsoup4",
+  # borsapy her sürümde tradingview-screener>=3.0.0 istiyor ama paket PyPI'dan
+  # kaldırıldı; yerine depodaki yer tutucu kullanılıyor (vendor/).
+  "tradingview-screener>=3.0.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+tradingview-screener = { path = "vendor/tradingview-screener" }
