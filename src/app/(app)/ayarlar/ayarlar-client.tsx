@@ -68,7 +68,7 @@ function IntegrationsTab() {
         "Hisse/endeks 1y OHLC (tarama + ana endeksler) · sektör endeksleri · bilanço/rasyo temel veriler · doviz.com ekonomik takvim",
       cache: "10-30 dk",
       endpoint: "Vercel Python serverless (/api/bist-history, /api/bist-sectors, /api/bist-fundamentals, /api/economic-calendar)",
-      notes: "TradingView arkalı borsapy kütüphanesi (requirements.txt bağımlılığı).",
+      notes: "TradingView arkalı borsapy kütüphanesi (pyproject.toml bağımlılığı).",
     },
     {
       name: "Truncgil v4",
