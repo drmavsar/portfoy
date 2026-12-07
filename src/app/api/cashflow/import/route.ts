@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { classify } from "@/lib/etl/classifier";
 import { parseStatement } from "@/lib/etl/parsers";
+import { bumpRuleHits } from "@/lib/etl/rule-hits";
 import { createClient } from "@/lib/supabase/server";
 
 /**
@@ -105,7 +106,7 @@ export async function POST(req: NextRequest) {
     catList.map((c) => [c.slug, c.id]),
   );
 
-  const { drafts } = classify({
+  const { drafts, ruleHits } = classify({
     userId: user.id,
     accountId,
     importId: importRowTyped.id,
@@ -128,6 +129,8 @@ export async function POST(req: NextRequest) {
       );
     }
   }
+
+  await bumpRuleHits(supabase, user.id, ruleHits);
 
   return NextResponse.json({
     importId: importRowTyped.id,

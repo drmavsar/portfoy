@@ -9,6 +9,7 @@ import { isSupabaseConfigured } from "@/app/(app)/ayarlar/actions";
 import {
   applyRule,
   categorySlugCandidates,
+  isCardPayment,
   occurrenceKey,
   parseAmountAuto,
   parseInstallment,
@@ -16,6 +17,8 @@ import {
   type ClassificationRule,
   type InstallmentInfo,
 } from "@/app/(app)/_lib/ekstre-parse";
+import { bumpRuleHits } from "@/lib/etl/rule-hits";
+import { countRuleHits } from "@/lib/etl/rule-match";
 import { createClient } from "@/lib/supabase/server";
 
 export interface StatementPreviewRow {
@@ -31,6 +34,8 @@ export interface StatementPreviewRow {
   raw_amount_str: string;
   /** Kart ekstresinde "(2/6)" gibi taksit eki varsa; tutar bu satırdaki taksittir. */
   installment: InstallmentInfo | null;
+  /** Satıra karar veren kurallar; kaydedilince kullanım sayaçları artar. */
+  rule_ids: string[];
 }
 
 export type StatementSource = "garanti_card" | "garanti_account";
@@ -58,6 +63,10 @@ const BANK_TRANSFER_ETIKETS = new Set([
   "Döviz Al / Sat",
   "Vadeli Hesaba Transfer",
   "Vadeli Hesaptan Transfer",
+  // Yatırım hesabındaki hisse / fon alım-satımı, halka arz blokajı ve iadesi
+  // para yeri değiştirir, gelir ya da gider değildir. Temettü ve emir iptal
+  // ücreti gibi istisnalar kuralla (transfer değil) işaretlenir.
+  "Yatırım",
 ]);
 
 // Hesap ekstresinde inflow (gelir) rolünde — pozitif tutar gelir kabul edilir
@@ -81,6 +90,8 @@ export async function parseStatementXls(
     return { ok: false, error: "Dosya 5MB'tan büyük." };
 
   let userCategories: { id: string; slug: string }[] = [];
+  let categoryKind = new Map<string, string>();
+  let refundCategoryId: string | null = null;
   let rules: ClassificationRule[] = [];
   let cardRules: { match_card_last4: string; set_beneficiary_id: string }[] = [];
   if (await isSupabaseConfigured()) {
@@ -90,18 +101,23 @@ export async function parseStatementXls(
         supabase
           .from("categories")
           .select("id, slug, kind")
-          .eq("kind", "expense")
           .is("archived_at", null),
         supabase
           .from("classification_rules")
           .select(
-            "match_merchant_ilike, match_description_ilike, match_card_last4, set_category_id, set_beneficiary_id, set_is_transfer, priority, is_enabled",
+            "id, match_merchant_ilike, match_description_ilike, match_card_last4, match_direction, match_min_amount, match_max_amount, set_category_id, set_beneficiary_id, set_is_transfer, priority, is_enabled",
           )
           .eq("is_enabled", true)
           .order("priority", { ascending: true }),
       ]);
-      userCategories = (catRes.data ?? []) as { id: string; slug: string }[];
-      const all = (ruleRes.data ?? []) as (ClassificationRule & { match_card_last4: string | null })[];
+      const cats = (catRes.data ?? []) as { id: string; slug: string; kind: string }[];
+      userCategories = cats.filter((c) => c.kind === "expense");
+      categoryKind = new Map(cats.map((c) => [c.id, c.kind]));
+      refundCategoryId = cats.find((c) => c.slug === "iade-indirim")?.id ?? null;
+      const all = (ruleRes.data ?? []) as ClassificationRule[];
+      // Yalnız kart numarası olan kurallar (kartın sahibi) ayrı uygulanır:
+      // başkasının kartında her şeyi o kişiye yazar, senin kartında yalnız
+      // yer kuralı kişi bulamazsa devreye girer (bkz. ekstre-client).
       rules = all.filter((r) => r.match_merchant_ilike || r.match_description_ilike);
       cardRules = all.filter(
         (r): r is typeof r & { match_card_last4: string; set_beneficiary_id: string } =>
@@ -109,6 +125,8 @@ export async function parseStatementXls(
       );
     } catch {
       userCategories = [];
+      categoryKind = new Map();
+      refundCategoryId = null;
       rules = [];
       cardRules = [];
     }
@@ -235,18 +253,29 @@ export async function parseStatementXls(
       const direction: "outflow" | "inflow" = rawAmount < 0 ? "outflow" : "inflow";
 
       // Önce DB'deki classification_rules; eşleşmezse etiket-bazlı slug eşlemesi
-      const ruleMatch = applyRule(rules, merchant, etiketCell);
+      const ruleMatch = applyRule(rules, merchant, etiketCell, {
+        amount,
+        direction,
+        card_last4: card_last4 ?? null,
+      });
       // Default transfer mantığı format'a göre değişir:
-      // - Kart ekstresi: pozitif tutar = kart ödemesi = transfer
+      // - Kart ekstresi: yalnız kart borcu ödemesi transfer; diğer artı
+      //   tutarlar işyerinin iadesidir (Migros eksik ürün, Bonus kampanyası)
       // - Hesap ekstresi: etiket bazlı (Kart Ödemesi, Para Transferi, vs.)
       //   Maaş etiketi → inflow (transfer değil)
+      const cardRefund = !isBank && rawAmount > 0 && !isCardPayment(merchant, etiketCell);
       const defaultTransfer = isBank
         ? BANK_TRANSFER_ETIKETS.has(etiketCell) && !BANK_INFLOW_ETIKETS.has(etiketCell)
-        : rawAmount > 0;
+        : rawAmount > 0 && !cardRefund;
       const is_transfer = ruleMatch.is_transfer ?? defaultTransfer;
-      const suggested = is_transfer
+      let suggested = is_transfer
         ? null
         : (ruleMatch.category_id ?? findCatIdForEtiket(etiketCell));
+      // İadede gider kategorisi (Migros → Market) yerine İade / İndirim;
+      // kişi kuraldan kalır (Migros iadesi → Çayırova Ev).
+      if (!is_transfer && cardRefund && (!suggested || categoryKind.get(suggested) !== "income")) {
+        suggested = refundCategoryId;
+      }
       const suggestedBen = is_transfer ? null : ruleMatch.beneficiary_id;
 
       const hash = sha256(
@@ -270,6 +299,7 @@ export async function parseStatementXls(
         hash_dedupe: hash,
         raw_amount_str: tutarCell,
         installment: direction === "outflow" ? parseInstallment(merchant) : null,
+        rule_ids: ruleMatch.rule_ids,
       });
     }
 
@@ -311,6 +341,8 @@ export interface CommitRow {
   hash_dedupe: string;
   /** Peşin sayılan taksitli alışveriş: tutar toplamdır, burada taksit sayısı durur. */
   installment_total?: number | null;
+  /** Satıra karar veren kurallar (önizlemeden); kullanım sayacı için. */
+  rule_ids?: string[];
 }
 
 export interface CommitInput {
@@ -416,10 +448,13 @@ export async function commitStatementRows(
     return { ok: false, error: txErr.message };
   }
 
+  await bumpRuleHits(supabase, user.id, countRuleHits(fresh.map((r) => r.rule_ids)));
+
   revalidatePath("/giderler");
   revalidatePath("/gelirler");
   revalidatePath("/ozet");
   revalidatePath("/raporlar");
+  revalidatePath("/ayarlar");
   return { ok: true, inserted: fresh.length, duplicates };
 }
 
