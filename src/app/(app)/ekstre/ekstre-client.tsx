@@ -162,13 +162,13 @@ export function EkstreClient({
 
   /**
    * Satırın kişisi, öncelik sırasıyla:
-   * 1. Kartın sahibi (Ahmet Burak'ın / Salih'in kartı → her şey onların)
+   * 1. Kartın sahibi, sahibi kullanıcının kendisi değilse (Ahmet Burak'ın /
+   *    Salih'in kartı → her şey onların, yer kuralı ne derse desin)
    * 2. Hesabın sahibi, sahibi kullanıcının kendisi değilse
-   * 3. Yer kuralı (MIGROS ALYANS → Çayırova Ev, İzmir → Ahmet Burak …)
-   * 4. Varsayılan kişi
-   * Kullanıcının kendi kartı ve hesabı karmadır: yalnız kurallar karar verir.
-   * Eskiden ana kartın sahibi "Mehmet" tüm satırlara yazılıyor, kurallar
-   * ekranda hiç görünmüyordu.
+   * 3. Yer kuralı (Market → Çayırova Ev, İzmir → Ahmet Burak …)
+   * 4. Kendi kartının / hesabının sahibi (kendin): kural kişi bulamazsa
+   * 5. Varsayılan kişi
+   * Kullanıcının kendi kartı ve hesabı karmadır: önce kurallar karar verir.
    */
   const ownerOf = (acc: string): string | null => {
     const owner = accounts.find((a) => a.id === acc)?.beneficiary_id ?? null;
@@ -181,8 +181,14 @@ export function EkstreClient({
     acc: string,
   ): string | null => {
     if (row.is_transfer) return null;
+    const selfCard = !!card && beneficiaries.find((b) => b.id === card)?.role === "self";
     return (
-      card || ownerOf(acc) || row.suggested_beneficiary_id || beneficiaries[0]?.id || null
+      (selfCard ? null : card || null) ||
+      ownerOf(acc) ||
+      row.suggested_beneficiary_id ||
+      card ||
+      beneficiaries[0]?.id ||
+      null
     );
   };
   const reassignAll = (card: string, acc: string) =>
@@ -391,6 +397,7 @@ export function EkstreClient({
         hash_dedupe: r.hash_dedupe,
         installment_total:
           upfront && !r.is_transfer && r.installment?.seq === 1 ? r.installment.total : null,
+        rule_ids: r.rule_ids,
       }));
     if (rows.length === 0) {
       setError("Hiç işlem seçilmedi.");

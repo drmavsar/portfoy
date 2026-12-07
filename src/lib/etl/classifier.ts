@@ -116,7 +116,8 @@ export function classify({
     });
     const match = resolved.first;
 
-    if (match) hits.set(match.id, (hits.get(match.id) ?? 0) + 1);
+    // Karara katılan her kural (ilk eşleşen, kategori ve kişi kaynağı) sayılır.
+    for (const id of resolved.rule_ids) hits.set(id, (hits.get(id) ?? 0) + 1);
 
     // Source category hint (Garanti "Etiket") — only used when no user
     // rule matched, so manual rules always win.

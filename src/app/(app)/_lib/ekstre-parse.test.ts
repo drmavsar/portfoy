@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyRule,
   categorySlugCandidates,
+  isCardPayment,
   ilikeToRegExp,
   parseAmountAuto,
   parseAmountUS,
@@ -240,7 +241,7 @@ describe("applyRule", () => {
   it("hiçbir kural eşleşmezse tüm alanlar null", () => {
     const rules = [mkRule({ match_merchant_ilike: "%MIGROS%", set_category_id: "x" })];
     const r = applyRule(rules, "BIM MARKET", "Market");
-    expect(r).toEqual({ category_id: null, beneficiary_id: null, is_transfer: null });
+    expect(r).toEqual({ category_id: null, beneficiary_id: null, is_transfer: null, rule_ids: [] });
   });
 
   it("description ilike eşleşmesi", () => {
@@ -299,6 +300,7 @@ describe("applyRule — Türkçe ve alan alan çözüm", () => {
       category_id: "cat-market",
       beneficiary_id: "ben-ahmet",
       is_transfer: null,
+      rule_ids: [],
     });
   });
   it("transfer bilgisi ilk eşleşen kuraldan gelir", () => {
@@ -310,6 +312,56 @@ describe("applyRule — Türkçe ve alan alan çözüm", () => {
       category_id: null,
       beneficiary_id: "ben-ev",
       is_transfer: false,
+      rule_ids: [],
     });
+  });
+
+  it("tutar koşulu: Digiturk'ün pahalı aboneliği Çayırova, ucuzu Dilovası", () => {
+    const rules = [
+      mk({ id: "pahali", match_merchant_ilike: "%DIGITURK%", match_min_amount: 600, set_category_id: "cat-dijital", set_beneficiary_id: "ben-cayirova" }),
+      mk({ id: "ucuz", match_merchant_ilike: "%DIGITURK%", set_category_id: "cat-dijital", set_beneficiary_id: "ben-dilovasi" }),
+    ];
+    const m = "DİGİTURK-212 473 73 73(5/12) İSTANBUL";
+    expect(applyRule(rules, m, "", { amount: 749, direction: "outflow" }).beneficiary_id).toBe("ben-cayirova");
+    expect(applyRule(rules, m, "", { amount: 409.51, direction: "outflow" }).beneficiary_id).toBe("ben-dilovasi");
+    // Tutar bilinmiyorsa koşullu kural eşleşmez
+    expect(applyRule(rules, m, "").beneficiary_id).toBe("ben-dilovasi");
+  });
+
+  it("yön ve kart koşulu", () => {
+    const rules = [
+      mk({ id: "iade", match_merchant_ilike: "%ÜCR%İPT%", match_direction: "inflow", set_category_id: "cat-iade" }),
+      mk({ id: "ucret", match_merchant_ilike: "%YILLIK KART ÜCRETİ%", match_direction: "outflow", set_category_id: "cat-banka" }),
+      mk({ id: "kart", match_merchant_ilike: "%KAFE%", match_card_last4: "1023", set_beneficiary_id: "ben-ahmet" }),
+    ];
+    expect(applyRule(rules, "YILLIK KART ÜCRETİ İPTALİ", "", { direction: "inflow", amount: 706 }).category_id).toBe("cat-iade");
+    expect(applyRule(rules, "YILLIK KART ÜCRETİ", "", { direction: "outflow", amount: 1101 }).category_id).toBe("cat-banka");
+    expect(applyRule(rules, "ATÖLYE KAFE İZMİR", "", { card_last4: "1023" }).beneficiary_id).toBe("ben-ahmet");
+    expect(applyRule(rules, "ATÖLYE KAFE İZMİR", "", { card_last4: "9012" }).beneficiary_id).toBeNull();
+  });
+
+  it("karara katılan kuralların kimliklerini döner (kullanım sayacı)", () => {
+    const rules = [
+      mk({ id: "market", match_merchant_ilike: "%MIGROS%", set_category_id: "cat-market" }),
+      mk({ id: "ev", match_merchant_ilike: "%MIGROS%", set_beneficiary_id: "ben-ev" }),
+      mk({ id: "fazla", match_merchant_ilike: "%MIGROS%", set_category_id: "cat-x", set_beneficiary_id: "ben-x" }),
+    ];
+    expect(applyRule(rules, "MİGROS ONE İSTANBUL", "").rule_ids).toEqual(["market", "ev"]);
+  });
+});
+
+describe("isCardPayment", () => {
+  it("kart borcu ödemesini Garanti etiketinden tanır", () => {
+    expect(isCardPayment("Cep Şube Ödeme", "Kart Ödemesi")).toBe(true);
+    expect(isCardPayment("İnternet Ödeme", "Kart Ödemesi")).toBe(true);
+  });
+  it("işyeri iadesi ödeme değildir", () => {
+    expect(isCardPayment("MİGROS ONE İSTANBUL", "Market")).toBe(false);
+    expect(isCardPayment("YILLIK KART ÜCRETİ İPTALİ", "Diğer")).toBe(false);
+    expect(isCardPayment("BAHÇEŞEHİR OKULLARI A.Ş. İSTANBUL", "Eğitim")).toBe(false);
+  });
+  it("etiket yoksa açıklamadaki 'ödeme' kelimesine bakar", () => {
+    expect(isCardPayment("CEP SUBE ODEME", "")).toBe(true);
+    expect(isCardPayment("MIGROS ONE", "")).toBe(false);
   });
 });

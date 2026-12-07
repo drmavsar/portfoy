@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { ilikeMatches, ilikeToRegExp, resolveRules, ruleTextMatches, type MatchableRule } from "./rule-match";
+import {
+  countRuleHits,
+  ilikeMatches,
+  ilikeToRegExp,
+  resolveRules,
+  ruleConditionsMatch,
+  ruleTextMatches,
+  type MatchableRule,
+} from "./rule-match";
 import { classify } from "./classifier";
 import type { RuleRow } from "@/lib/types/database";
 
@@ -44,7 +52,7 @@ describe("resolveRules", () => {
 
   it("kategori ve kişi ayrı kurallardan gelebilir", () => {
     const r = run([specific, izmir, generic], "MİGROS ALYANS MUTLUKENT KOCAELİ");
-    expect(r).toEqual({ first: specific, category_id: "cat-market", beneficiary_id: "ben-cayirova" });
+    expect(r).toEqual({ first: specific, category_id: "cat-market", beneficiary_id: "ben-cayirova", rule_ids: [] });
   });
   it("ilk eşleşen kişi kazanır", () => {
     expect(run([izmir, specific, generic], "MIGROS ALYANS IZMIR").beneficiary_id).toBe("ben-ahmet");
@@ -54,6 +62,7 @@ describe("resolveRules", () => {
       first: null,
       category_id: null,
       beneficiary_id: null,
+      rule_ids: [],
     });
   });
 });
@@ -110,5 +119,21 @@ describe("classify", () => {
     expect(drafts[0].suggested_beneficiary_id).toBe("ben-ev");
     expect(drafts[0].matched_rule_id).toBe("cat");
     expect(ruleHits.get("cat")).toBe(1);
+    expect(ruleHits.get("ben")).toBe(1);
+  });
+});
+
+describe("ruleConditionsMatch / countRuleHits", () => {
+  it("koşulsuz kural her satıra uyar; koşul varsa bilgi tutmalı", () => {
+    expect(ruleConditionsMatch({}, {})).toBe(true);
+    expect(ruleConditionsMatch({ match_min_amount: "2000" }, { amount: 2500 })).toBe(true);
+    expect(ruleConditionsMatch({ match_min_amount: 2000 }, { amount: 320 })).toBe(false);
+    expect(ruleConditionsMatch({ match_max_amount: 100 }, {})).toBe(false);
+    expect(ruleConditionsMatch({ match_direction: "inflow" }, { direction: "outflow" })).toBe(false);
+    expect(ruleConditionsMatch({ match_card_last4: "1023" }, { card_last4: "1023" })).toBe(true);
+  });
+  it("kural kullanımlarını sayar", () => {
+    const hits = countRuleHits([["a", "b"], ["a"], undefined, []]);
+    expect(Object.fromEntries(hits)).toEqual({ a: 2, b: 1 });
   });
 });

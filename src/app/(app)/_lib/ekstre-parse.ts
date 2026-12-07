@@ -5,9 +5,17 @@
  * tarafından doğrudan test edilebilir. ekstre/actions.ts buradan import eder.
  */
 
-import { resolveRules, ruleTextMatches, type MatchableRule } from "@/lib/etl/rule-match";
+import { foldTr } from "@/lib/fold-tr";
+import {
+  resolveRules,
+  ruleConditionsMatch,
+  ruleTextMatches,
+  type MatchableRule,
+  type RuleConditions,
+  type RuleContext,
+} from "@/lib/etl/rule-match";
 
-export type ClassificationRule = MatchableRule;
+export type ClassificationRule = MatchableRule & RuleConditions;
 
 /** "15/01/2026", "15.01.2026" ve "15-01-2026" → "2026-01-15". Eskiden yalnız
  * "/" kabul ediliyordu; noktalı standart biçimdeki satırlar sessizce atlanıyordu. */
@@ -154,20 +162,41 @@ export { ilikeToRegExp } from "@/lib/etl/rule-match";
  * Kuralları öncelik sırasında uygula. Kategori ve kişi ayrı ayrı çözülür
  * (bkz. lib/etl/rule-match.ts); transfer bilgisi ilk eşleşen kuraldan gelir.
  * Türkçe harf farkı yok sayılır: "%MİGROS%" = "MIGROS".
+ *
+ * `ctx` verilirse kuralın yön, tutar ve kart koşulları da aranır (örn.
+ * "Digiturk 600 TL ve üzeri → Çayırova Ev", "Astra 2.000 TL ve üzeri → yurt").
  */
 export function applyRule(
   rules: ClassificationRule[],
   merchant: string,
   description: string,
+  ctx: RuleContext = {},
 ): {
   category_id: string | null;
   beneficiary_id: string | null;
   is_transfer: boolean | null;
+  rule_ids: string[];
 } {
-  const r = resolveRules(rules, (rule) => ruleTextMatches(rule, merchant, description));
+  const r = resolveRules(
+    rules,
+    (rule) => ruleTextMatches(rule, merchant, description) && ruleConditionsMatch(rule, ctx),
+  );
   return {
     category_id: r.category_id,
     beneficiary_id: r.beneficiary_id,
     is_transfer: r.first?.set_is_transfer ?? null,
+    rule_ids: r.rule_ids,
   };
+}
+
+/**
+ * Kart ekstresindeki artı tutarlı satır kart borcu ödemesi mi? Garanti bu
+ * satırları "Kart Ödemesi" etiketiyle verir ("Cep Şube Ödeme", "İnternet
+ * Ödeme"). Diğer artı tutarlar işyerinin karta geri yatırdığı paradır:
+ * Migros'un eksik ürün / gramaj iadesi, kart ücreti iadesi, Bonus kampanyası.
+ * Eskiden hepsi ödeme sayılıp transfer işaretleniyor, iadeler kayboluyordu.
+ */
+export function isCardPayment(merchant: string, etiket: string): boolean {
+  if (etiket) return foldTr(etiket) === foldTr("Kart Ödemesi");
+  return foldTr(merchant).includes("odeme");
 }
