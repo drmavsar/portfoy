@@ -11,8 +11,10 @@ import {
   categorySlugCandidates,
   occurrenceKey,
   parseAmountAuto,
+  parseInstallment,
   parseTurkishDate,
   type ClassificationRule,
+  type InstallmentInfo,
 } from "@/app/(app)/_lib/ekstre-parse";
 import { createClient } from "@/lib/supabase/server";
 
@@ -27,6 +29,8 @@ export interface StatementPreviewRow {
   suggested_beneficiary_id: string | null; // kural eşleşirse rule'dan gelir
   hash_dedupe: string;
   raw_amount_str: string;
+  /** Kart ekstresinde "(2/6)" gibi taksit eki varsa; tutar bu satırdaki taksittir. */
+  installment: InstallmentInfo | null;
 }
 
 export type StatementSource = "garanti_card" | "garanti_account";
@@ -265,6 +269,7 @@ export async function parseStatementXls(
         suggested_beneficiary_id: suggestedBen,
         hash_dedupe: hash,
         raw_amount_str: tutarCell,
+        installment: direction === "outflow" ? parseInstallment(merchant) : null,
       });
     }
 
@@ -304,6 +309,8 @@ export interface CommitRow {
   category_id: string | null;
   beneficiary_id: string | null; // null ise global seçim kullanılır
   hash_dedupe: string;
+  /** Peşin sayılan taksitli alışveriş: tutar toplamdır, burada taksit sayısı durur. */
+  installment_total?: number | null;
 }
 
 export interface CommitInput {
@@ -395,6 +402,10 @@ export async function commitStatementRows(
     is_transfer: r.is_transfer,
     hash_dedupe: r.hash_dedupe,
     status: "committed",
+    installment_total: r.installment_total ?? null,
+    notes: r.installment_total
+      ? `${r.installment_total} taksitli kart alışverişi; bedeli peşin ödendiği için toplam tutar tek kayıt yazıldı (ilk taksit × ${r.installment_total}).`
+      : null,
   }));
 
   const { error: txErr } = await supabase
