@@ -4,6 +4,7 @@ import { useMemo, useRef, useState, useTransition } from "react";
 
 import { Icon } from "@/components/ui/icon";
 
+import { upfrontInstallment } from "@/app/(app)/_lib/ekstre-parse";
 import type { CategoryRow } from "@/app/(app)/ayarlar/actions";
 import type { AccountRow, BeneficiaryLite } from "@/app/(app)/hesaplar/actions";
 
@@ -129,6 +130,16 @@ export function EkstreClient({
   /** Kartın kayıtlı sahibi ("" = karma) */
   const [cardOwnerId, setCardOwnerId] = useState<string>("");
   const [commitInfo, setCommitInfo] = useState<string | null>(null);
+  /**
+   * Taksitli alışverişi peşin say: bedel karta hemen ödendiği için gider
+   * alışveriş ayında toplam tutarla yazılır (ilk taksit × taksit sayısı),
+   * sonraki aylarda gelen taksitler seçilmez.
+   */
+  const [upfront, setUpfront] = useState(true);
+
+  const upfrontOf = (r: StatementPreviewRow, on: boolean) =>
+    on && !r.is_transfer ? upfrontInstallment(r.amount, r.installment) : { amount: r.amount, skip: false };
+  const effAmount = (r: StatementPreviewRow) => upfrontOf(r, upfront).amount;
 
   const expenseCats = useMemo(
     () => categories.filter((c) => c.kind === "expense"),
@@ -232,7 +243,7 @@ export function EkstreClient({
       if (fixed && (!beneficiaryId || card || match)) setBeneficiaryId(fixed);
       const rows: EditableRow[] = (r.rows ?? []).map((row) => ({
         ...row,
-        selected: !row.is_transfer,
+        selected: !row.is_transfer && !upfrontOf(row, upfront).skip,
         category_id: row.suggested_category_id,
         beneficiary_id: pickBeneficiary(row, card, acc),
       }));
@@ -339,9 +350,26 @@ export function EkstreClient({
                 only === "none"
                   ? false
                   : only === "expense"
-                    ? !r.is_transfer
+                    ? !r.is_transfer && !upfrontOf(r, upfront).skip
                     : true,
             })),
+          }
+        : prev,
+    );
+  };
+
+  /** Peşin sayma açılınca 2., 3. … taksitler seçimden çıkar; kapanınca geri gelir. */
+  const toggleUpfront = (on: boolean) => {
+    setUpfront(on);
+    setResult((prev) =>
+      prev
+        ? {
+            ...prev,
+            rows: prev.rows.map((r) =>
+              !r.is_transfer && r.installment && r.installment.seq > 1
+                ? { ...r, selected: !on }
+                : r,
+            ),
           }
         : prev,
     );
@@ -355,12 +383,14 @@ export function EkstreClient({
         occurred_on: r.occurred_on,
         merchant_raw: r.merchant_raw,
         etiket: r.etiket,
-        amount: r.amount,
+        amount: effAmount(r),
         direction: r.direction,
         is_transfer: r.is_transfer,
         category_id: r.category_id,
         beneficiary_id: r.beneficiary_id,
         hash_dedupe: r.hash_dedupe,
+        installment_total:
+          upfront && !r.is_transfer && r.installment?.seq === 1 ? r.installment.total : null,
       }));
     if (rows.length === 0) {
       setError("Hiç işlem seçilmedi.");
@@ -389,10 +419,11 @@ export function EkstreClient({
   const selectedCount = selectedRows.length;
   const selectedExpenseTotal = selectedRows
     .filter((r) => !r.is_transfer && r.direction === "outflow")
-    .reduce((s, r) => s + r.amount, 0);
+    .reduce((s, r) => s + effAmount(r), 0);
   const selectedIncomeTotal = selectedRows
     .filter((r) => !r.is_transfer && r.direction === "inflow")
-    .reduce((s, r) => s + r.amount, 0);
+    .reduce((s, r) => s + effAmount(r), 0);
+  const hasInstallments = result?.rows.some((r) => r.installment && !r.is_transfer) ?? false;
   const selectedTransferTotal = selectedRows
     .filter((r) => r.is_transfer)
     .reduce((s, r) => s + r.amount, 0);
@@ -673,6 +704,20 @@ export function EkstreClient({
           <div className="card">
             <div className="card-head">
               <div className="card-title">İşlemler</div>
+              {hasInstallments && (
+                <label
+                  style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, marginLeft: 12 }}
+                  title="Bedeli karta hemen ödenen taksitli alışveriş: ilk taksit toplam tutarla (taksit × taksit sayısı) gider yazılır, sonraki taksitler seçilmez."
+                >
+                  <input
+                    type="checkbox"
+                    checked={upfront}
+                    onChange={(e) => toggleUpfront(e.target.checked)}
+                    disabled={busy}
+                  />
+                  Taksitli alışverişleri peşin say
+                </label>
+              )}
               <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
                 <button
                   className="btn btn-sm btn-ghost"
@@ -753,7 +798,18 @@ export function EkstreClient({
                       <td style={{ padding: "6px 10px", whiteSpace: "nowrap" }}>
                         {r.occurred_on}
                       </td>
-                      <td style={{ padding: "6px 10px" }}>{r.merchant_raw}</td>
+                      <td style={{ padding: "6px 10px" }}>
+                        {r.merchant_raw}
+                        {r.installment && !r.is_transfer && (
+                          <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>
+                            {!upfront
+                              ? `${r.installment.seq}/${r.installment.total} taksit`
+                              : r.installment.seq === 1
+                                ? `${r.installment.total} taksit · peşin: toplam tutar (taksit ${formatTl(r.amount)})`
+                                : `${r.installment.seq}/${r.installment.total} taksit · peşin sayıldı, eklenmez`}
+                          </div>
+                        )}
+                      </td>
                       <td
                         style={{
                           padding: "6px 10px",
@@ -817,7 +873,7 @@ export function EkstreClient({
                         }}
                       >
                         {r.direction === "inflow" ? "+" : "−"}
-                        {formatTl(r.amount)}
+                        {formatTl(effAmount(r))}
                       </td>
                     </tr>
                   ))}

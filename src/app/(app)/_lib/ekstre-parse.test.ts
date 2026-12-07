@@ -8,9 +8,41 @@ import {
   parseAmountUS,
   parseTurkishAmount,
   occurrenceKey,
+  parseInstallment,
   parseTurkishDate,
+  upfrontInstallment,
   type ClassificationRule,
 } from "./ekstre-parse";
+
+describe("parseInstallment", () => {
+  it("ekstredeki taksit ekini okur (boşluklu ya da bitişik)", () => {
+    expect(parseInstallment("COLUMBIA(2/6) İSTANBUL")).toEqual({ seq: 2, total: 6 });
+    expect(parseInstallment("DİGİTURK-212 473 73 73 (4/12) İSTANBUL")).toEqual({ seq: 4, total: 12 });
+    expect(parseInstallment("PUSULADENT ( 1 / 3 ) KOCAELI")).toEqual({ seq: 1, total: 3 });
+  });
+
+  it("taksit eki yoksa ya da anlamsızsa null döner", () => {
+    expect(parseInstallment("MİGROS ALYANS MUTLUKENT KOCAELİ")).toBeNull();
+    expect(parseInstallment("X(1/1)")).toBeNull();
+    expect(parseInstallment("X(7/6)")).toBeNull();
+    expect(parseInstallment("X(0/6)")).toBeNull();
+  });
+});
+
+describe("upfrontInstallment", () => {
+  it("ilk taksiti toplam tutara çevirir", () => {
+    expect(upfrontInstallment(8333.33, { seq: 1, total: 6 })).toEqual({ amount: 49999.98, skip: false });
+    expect(upfrontInstallment(749, { seq: 1, total: 12 })).toEqual({ amount: 8988, skip: false });
+  });
+
+  it("sonraki taksitleri atlar, tutarı değiştirmez", () => {
+    expect(upfrontInstallment(8333.33, { seq: 3, total: 6 })).toEqual({ amount: 8333.33, skip: true });
+  });
+
+  it("taksitsiz satıra dokunmaz", () => {
+    expect(upfrontInstallment(120.5, null)).toEqual({ amount: 120.5, skip: false });
+  });
+});
 
 describe("parseTurkishDate", () => {
   it("DD/MM/YYYY → YYYY-MM-DD", () => {

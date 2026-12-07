@@ -31,6 +31,41 @@ export function occurrenceKey(baseKey: string, counts: Map<string, number>): str
   return n === 0 ? baseKey : `${baseKey}|#${n}`;
 }
 
+export interface InstallmentInfo {
+  /** Kaçıncı taksit (1 = alışveriş ayı) */
+  seq: number;
+  /** Toplam taksit sayısı */
+  total: number;
+}
+
+const INSTALLMENT_RE = /\(\s*(\d{1,2})\s*\/\s*(\d{1,2})\s*\)/;
+
+/** Kart ekstresindeki "COLUMBIA(2/6) İSTANBUL" gibi taksit ekini okur. */
+export function parseInstallment(text: string): InstallmentInfo | null {
+  const m = text.match(INSTALLMENT_RE);
+  if (!m) return null;
+  const seq = Number(m[1]);
+  const total = Number(m[2]);
+  if (!(total >= 2 && seq >= 1 && seq <= total)) return null;
+  return { seq, total };
+}
+
+/**
+ * Taksitli alışverişi peşin sayar: bedel karta hemen ödendiği için gider
+ * alışveriş ayında tek kalem yazılır. İlk taksit toplam tutara (taksit ×
+ * taksit sayısı) çevrilir, sonraki taksitler atlanır. Banka toplamı
+ * vermediği için ilk taksiti farklı olan planlarda toplam birkaç kuruş
+ * (bazen daha fazla) sapabilir; kayıttan düzeltilebilir.
+ */
+export function upfrontInstallment(
+  amount: number,
+  inst: InstallmentInfo | null,
+): { amount: number; skip: boolean } {
+  if (!inst) return { amount, skip: false };
+  if (inst.seq > 1) return { amount, skip: true };
+  return { amount: Math.round(amount * inst.total * 100) / 100, skip: false };
+}
+
 export function parseTurkishAmount(input: unknown): number | null {
   if (typeof input === "number") return Number.isFinite(input) ? input : null;
   const s = String(input ?? "").trim().replace(/\s/g, "");
